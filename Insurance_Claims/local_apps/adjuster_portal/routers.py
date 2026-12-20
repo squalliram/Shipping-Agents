@@ -1,9 +1,7 @@
 """Claim review endpoints; synchronous handlers keep storage I/O off the event loop."""
 
-import mimetypes
-
 from claims_core import decisions, policies
-from claims_core.evidence import load_photo
+from claims_core.evidence import load_photo, media_type_for
 from claims_core.storage import get_store
 from fastapi import APIRouter, HTTPException, Response
 from google.api_core.exceptions import NotFound
@@ -62,6 +60,10 @@ def get_claim(claim_id: str):
     if not snapshot.exists:
         raise HTTPException(status_code=404, detail="claim not found")
     doc = snapshot.to_dict()
+    # Storage locations (local paths, bucket names) stay server-side; photos are fetched by index.
+    evidence = doc.get("evidence")
+    if isinstance(evidence, dict) and "photo_refs" in evidence:
+        evidence["photo_refs"] = [f"photo-{i}" for i in range(len(evidence["photo_refs"] or []))]
     doc["is_auto_approved"] = doc.get("status") == "auto_approved"
     doc["is_auto_denied"] = doc.get("status") == "auto_denied"
     doc["is_resolved"] = doc.get("status") == "resolved"
@@ -81,8 +83,14 @@ def get_claim_photo(claim_id: str, index: int):
         data = load_photo(ref)
     except (FileNotFoundError, ValueError, NotFound) as exc:
         raise HTTPException(status_code=404, detail="photo not found") from exc
-    mime_type = mimetypes.guess_type(ref)[0] or "image/jpeg"
-    return Response(content=data, media_type=mime_type)
+    return Response(
+        content=data,
+        media_type=media_type_for(ref),
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
 
 
 @router.post("/claims/{claim_id}/decision")
