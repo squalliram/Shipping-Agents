@@ -1,10 +1,10 @@
 """Request/response models for the client portal API."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class StartSessionRequest(BaseModel):
-    policy_number: str = ""
+    policy_number: str = Field(default="", max_length=64)
 
 
 class StartSessionResponse(BaseModel):

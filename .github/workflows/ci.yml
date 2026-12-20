@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  insurance-claims:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Insurance_Claims
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: Insurance_Claims/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --all-packages --extra local-agent --locked
+
+      - name: Lint
+        run: uv run --no-sync ruff check .
+
+      - name: Check formatting
+        run: uv run --no-sync ruff format --check .
+
+      # The two deselected deploy tests build the Agent Engine app, which needs Google
+      # Application Default Credentials. Run them locally after `gcloud auth application-default login`.
+      - name: Test
+        run: >
+          uv run --no-sync pytest -q
+          --deselect tests/test_deploy.py::test_default_dry_run_never_initializes_cloud
+          --deselect tests/test_deploy.py::test_deploy_rejects_missing_staging_bucket_before_sdk_create

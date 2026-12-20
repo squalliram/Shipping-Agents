@@ -59,6 +59,8 @@ EVENTS = [
     {"author": "reply_agent", "content": {"parts": [{"text": "An adjuster will review it."}]}},
 ]
 
+PHOTO_BYTES = b"\xff\xd8\xff\xe0photo-bytes"
+
 
 @pytest.mark.parametrize("backend", ["local", "vertex"])
 def test_transports_preserve_chat_and_structured_events(local_store, monkeypatch, backend):
@@ -85,7 +87,7 @@ def test_transports_preserve_chat_and_structured_events(local_store, monkeypatch
     )
     monkeypatch.setattr(runner, "_get_local_runner", lambda: local)
     monkeypatch.setattr(runner, "_get_remote_agent", lambda: remote)
-    photo = save_customer_photo("session-1", 0, b"photo-bytes", "image/jpeg")
+    photo = save_customer_photo("session-1", 0, PHOTO_BYTES, "image/jpeg")
 
     assert asyncio.run(runner.start_session("customer")) == "session-1"
     result = asyncio.run(
@@ -101,14 +103,14 @@ def test_transports_preserve_chat_and_structured_events(local_store, monkeypatch
     }
     if backend == "local":
         assert isinstance(calls[0]["new_message"], types.Content)
-        assert calls[0]["new_message"].parts[1].inline_data.data == b"photo-bytes"
+        assert calls[0]["new_message"].parts[1].inline_data.data == PHOTO_BYTES
         sessions.create_session.assert_awaited_once_with(
             app_name=runner.APP_NAME, user_id="customer"
         )
     else:
         assert (
             calls[0]["message"]["parts"][1]["inline_data"]["data"]
-            == base64.b64encode(b"photo-bytes").decode()
+            == base64.urlsafe_b64encode(PHOTO_BYTES).decode()
         )
         remote.async_create_session.assert_awaited_once_with(user_id="customer")
 

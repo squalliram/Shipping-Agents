@@ -19,7 +19,7 @@ async function apiPostForm(path, formData) {
   const res = await fetch(path, { method: "POST", cache: "no-store", body: formData });
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
-    throw new Error(detail.detail || `${res.status}`);
+    throw new Error(errorText(detail, res.status));
   }
   return res.json();
 }
@@ -36,4 +36,11 @@ function escapeHtml(str) {
 function money(n) {
   if (n === null || n === undefined) return "—";
   return n.toLocaleString(undefined, { style: "currency", currency: "USD" });
+}
+
+// FastAPI returns a string for handled errors and a list of objects for validation errors.
+function errorText(body, status) {
+  if (typeof body.detail === "string") return body.detail;
+  if (Array.isArray(body.detail)) return "Some fields are missing, too long, or invalid.";
+  return `${status}`;
 }

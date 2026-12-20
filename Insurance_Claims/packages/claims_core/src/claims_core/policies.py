@@ -1,6 +1,7 @@
 """Policy administration used by the adjuster portal."""
 
 import math
+import re
 import uuid
 from datetime import date, datetime, timezone
 
@@ -8,6 +9,10 @@ from .storage import get_store
 
 # These keys are also used by the agent's coverage checks.
 KNOWN_EXCLUSIONS = ["racing", "commercial_use", "unlisted_driver"]
+
+# ISO 3779: 17 characters; the letters I, O and Q are never used.
+VIN_PATTERN = re.compile(r"[A-HJ-NPR-Z0-9]{17}")
+MAX_COVERAGE_LIMIT = 10_000_000
 
 
 class PolicyValidationError(Exception):
@@ -44,12 +49,20 @@ def create_policy(
         raise PolicyValidationError("Policyholder name is required.")
     if not vin:
         raise PolicyValidationError("VIN is required.")
+    if not VIN_PATTERN.fullmatch(vin):
+        raise PolicyValidationError(
+            "VIN must be 17 letters and digits (no I, O or Q), e.g. 1HGCM82633A004352."
+        )
     if not listed_drivers:
         raise PolicyValidationError("At least one listed driver is required.")
     if not math.isfinite(deductible) or deductible < 0:
         raise PolicyValidationError("Deductible must be finite and cannot be negative.")
-    if not math.isfinite(limits) or limits <= 0:
-        raise PolicyValidationError("Coverage limit must be finite and positive.")
+    if not math.isfinite(limits) or limits <= 0 or limits > MAX_COVERAGE_LIMIT:
+        raise PolicyValidationError(
+            f"Coverage limit must be positive and at most {MAX_COVERAGE_LIMIT:,}."
+        )
+    if deductible > limits:
+        raise PolicyValidationError("Deductible cannot exceed the coverage limit.")
     try:
         effective = date.fromisoformat(effective_date)
         expiration = date.fromisoformat(expiration_date)

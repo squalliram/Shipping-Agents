@@ -2,14 +2,18 @@
 
 from claims_core.evidence import save_customer_photo
 from claims_core.storage import get_store
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from . import runner_service
+from .rate_limit import message_limiter, session_limiter
 from .schemas import MessageResponse, StartSessionRequest, StartSessionResponse
 
 router = APIRouter(prefix="/api")
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_TEXT_CHARS = 4000
+MAX_IMAGES_PER_MESSAGE = 5
+MAX_PHOTOS_PER_SESSION = 20
 
 _SESSION_COLLECTION = "client_sessions"
 
@@ -40,7 +44,9 @@ async def _send_turn(user_id: str, session_id: str, text: str, images: list) -> 
         raise HTTPException(status_code=502, detail=f"claims agent failed: {exc}") from exc
 
 
-@router.post("/session", response_model=StartSessionResponse)
+@router.post(
+    "/session", response_model=StartSessionResponse, dependencies=[Depends(session_limiter)]
+)
 async def create_session(body: StartSessionRequest):
     user_id = runner_service.new_user_id()
     session_id = await runner_service.start_session(user_id)
@@ -76,13 +82,29 @@ def get_history(session_id: str):
     return {k: v for k, v in state.items() if k not in {"user_id", "local_instance", "backend"}}
 
 
-@router.post("/session/{session_id}/message", response_model=MessageResponse)
+@router.post(
+    "/session/{session_id}/message",
+    response_model=MessageResponse,
+    dependencies=[Depends(message_limiter)],
+)
 async def post_message(
     session_id: str, text: str = Form(""), images: list[UploadFile] = File(default=[])
 ):
     state = _load_session(session_id)
     if not state:
         raise HTTPException(status_code=404, detail="session not found")
+    if len(text) > MAX_TEXT_CHARS:
+        raise HTTPException(
+            status_code=413, detail=f"Messages are limited to {MAX_TEXT_CHARS} characters"
+        )
+    if len(images) > MAX_IMAGES_PER_MESSAGE:
+        raise HTTPException(
+            status_code=413, detail=f"At most {MAX_IMAGES_PER_MESSAGE} photos per message"
+        )
+    if state["photo_count"] + len(images) > MAX_PHOTOS_PER_SESSION:
+        raise HTTPException(
+            status_code=413, detail=f"At most {MAX_PHOTOS_PER_SESSION} photos per claim session"
+        )
 
     image_refs = []
     for image in images:

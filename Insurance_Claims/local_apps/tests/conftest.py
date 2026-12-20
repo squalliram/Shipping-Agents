@@ -1,5 +1,6 @@
 import pytest
 from claims_core.storage import get_store
+from client_portal import rate_limit
 
 
 @pytest.fixture
@@ -12,3 +13,10 @@ def local_store(tmp_path, monkeypatch):
     get_store.cache_clear()
     yield get_store()
     get_store.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    rate_limit.session_limiter.reset()
+    rate_limit.message_limiter.reset()
+    yield
