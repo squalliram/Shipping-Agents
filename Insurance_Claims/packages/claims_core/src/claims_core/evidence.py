@@ -13,7 +13,12 @@ _EXTENSIONS = {
 }
 # Only these types are ever stored or served. SVG and other active formats are excluded
 # because browsers execute scripts embedded in them when they are opened directly.
-_MEDIA_TYPES = {ext: mime for mime, ext in _EXTENSIONS.items()}
+# New uploads are always written with the canonical extension; the aliases only cover
+# references created by older code or imported from other systems.
+_MEDIA_TYPES = {ext: mime for mime, ext in _EXTENSIONS.items()} | {
+    ".jpeg": "image/jpeg",
+    ".jpe": "image/jpeg",
+}
 _HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
 
 
@@ -34,6 +39,16 @@ def _matches_signature(mime_type: str, data: bytes) -> bool:
     return False
 
 
+def validate_image(data: bytes, mime_type: str) -> str:
+    """Return the normalized MIME type, or raise ValueError for unsupported or forged images."""
+    mime_type = _normalize_mime(mime_type)
+    if mime_type not in _EXTENSIONS:
+        raise ValueError("Evidence must be a JPEG, PNG, WebP, or HEIC image")
+    if not _matches_signature(mime_type, data):
+        raise ValueError("Image content does not match its declared type")
+    return mime_type
+
+
 def media_type_for(ref: str) -> str:
     """Return the safe response type for a stored photo reference."""
     return _MEDIA_TYPES.get(Path(ref).suffix.lower(), "application/octet-stream")
@@ -43,12 +58,8 @@ def save_customer_photo(session_id: str, index: int | str, data: bytes, mime_typ
     """Return a gs:// URI or local absolute path for the stored image."""
     if not re.fullmatch(r"[\w-]+", session_id) or not re.fullmatch(r"[\w-]+", str(index)):
         raise ValueError("Invalid evidence session or image ID")
-    mime_type = _normalize_mime(mime_type)
-    ext = _EXTENSIONS.get(mime_type)
-    if not ext:
-        raise ValueError("Evidence must be a JPEG, PNG, WebP, or HEIC image")
-    if not _matches_signature(mime_type, data):
-        raise ValueError("Image content does not match its declared type")
+    mime_type = validate_image(data, mime_type)
+    ext = _EXTENSIONS[mime_type]
     relative = f"photos/{session_id}/{index}{ext}"
     bucket = evidence_bucket()
     if bucket:
