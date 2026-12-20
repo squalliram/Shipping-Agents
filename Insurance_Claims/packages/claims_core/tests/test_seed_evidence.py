@@ -129,6 +129,12 @@ def test_evidence_accepts_real_images(tmp_path, monkeypatch, data, mime_type, su
     assert evidence.media_type_for(ref).startswith("image/")
 
 
+@pytest.mark.parametrize("name", ["0.jpg", "0.JPEG", "0.jpe", "0.png", "0.webp", "0.heic"])
+def test_media_type_recognizes_legacy_extensions(name):
+    assert evidence.media_type_for(f"/data/photos/s/{name}").startswith("image/")
+    assert evidence.media_type_for(f"/data/photos/s/{name}") != "application/octet-stream"
+
+
 def test_media_type_never_serves_active_content():
     assert evidence.media_type_for("/x/photos/s/0.svg") == "application/octet-stream"
     assert evidence.media_type_for("gs://b/photos/s/0.html") == "application/octet-stream"

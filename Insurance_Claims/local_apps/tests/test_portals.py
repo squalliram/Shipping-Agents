@@ -277,3 +277,69 @@ def test_customer_chat_rate_limits_session_creation(local_store, monkeypatch):
     limited = client.post("/api/session", json={})
     assert limited.status_code == 429
     assert limited.headers["retry-after"] == "60"
+
+
+def _start_chat_session(monkeypatch, send_turn):
+    monkeypatch.setattr(runner_service, "start_session", AsyncMock(return_value="session-1"))
+    monkeypatch.setattr(runner_service, "send_turn", send_turn)
+    client = TestClient(client_app)
+    assert client.post("/api/session", json={"policy_number": "POL-1"}).status_code == 200
+    return client
+
+
+def test_slow_request_cannot_restore_a_stale_photo_count(local_store, monkeypatch):
+    sessions = local_store.collection("client_sessions")
+
+    async def slow_turn(*args):
+        # While this turn is in flight, another request reserves photo slots.
+        sessions.document("session-1").set({"photo_count": 20}, merge=True)
+        return runner_service._empty_result() | {"reply_text": "ok"}
+
+    client = _start_chat_session(monkeypatch, slow_turn)
+    assert client.post("/api/session/session-1/message", data={"text": "hello"}).status_code == 200
+    assert sessions.document("session-1").get().to_dict()["photo_count"] == 20
+    one = {"images": ("1.jpg", JPEG, "image/jpeg")}
+    assert client.post("/api/session/session-1/message", files=one).status_code == 413
+
+
+def test_concurrent_uploads_cannot_exceed_the_photo_quota(local_store, monkeypatch):
+    from client_portal import routers
+
+    monkeypatch.setattr(routers, "MAX_PHOTOS_PER_SESSION", 3)
+    turn = AsyncMock(return_value=runner_service._empty_result() | {"reply_text": "ok"})
+    client = _start_chat_session(monkeypatch, turn)
+
+    def upload(_):
+        files = {"images": ("1.jpg", JPEG, "image/jpeg")}
+        return client.post("/api/session/session-1/message", files=files).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        statuses = list(pool.map(upload, range(8)))
+    assert sorted(statuses) == [200] * 3 + [413] * 5
+    state = local_store.collection("client_sessions").document("session-1").get().to_dict()
+    assert state["photo_count"] == 3
+    # Every accepted photo got its own index, so none overwrote another.
+    refs = {call.args[3][0][0] for call in turn.await_args_list if call.args[3]}
+    assert len(refs) == 3
+
+
+def test_rate_limiter_admits_exactly_the_limit_under_concurrency(monkeypatch):
+    from types import SimpleNamespace
+
+    from client_portal.rate_limit import RateLimiter
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("TEST_LIMIT_PER_MINUTE", "5")
+    limiter = RateLimiter("TEST_LIMIT_PER_MINUTE", 5)
+    request = SimpleNamespace(client=SimpleNamespace(host="203.0.113.7"))
+
+    def attempt(_):
+        try:
+            limiter(request)
+            return True
+        except HTTPException:
+            return False
+
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        results = list(pool.map(attempt, range(200)))
+    assert results.count(True) == 5

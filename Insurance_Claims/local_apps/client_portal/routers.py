@@ -33,7 +33,36 @@ def _load_session(session_id: str) -> dict | None:
 
 
 def _save_session(session_id: str, state: dict) -> None:
-    get_store().collection(_SESSION_COLLECTION).document(session_id).set(state)
+    """Merge conversation fields into the stored session.
+
+    ``photo_count`` is owned by ``_reserve_photo_slots``: a request that loaded the session
+    earlier must not restore a stale count over a newer reservation.
+    """
+    fields = {key: value for key, value in state.items() if key != "photo_count"}
+    get_store().collection(_SESSION_COLLECTION).document(session_id).set(fields, merge=True)
+
+
+def _reserve_photo_slots(session_id: str, count: int) -> int:
+    """Atomically claim ``count`` photo slots and return the first reserved index.
+
+    The quota check and the counter update share one transaction, so overlapping
+    requests can neither exceed the cap nor reuse a photo index.
+    """
+
+    def reserve(transaction):
+        doc = transaction.get(_SESSION_COLLECTION, session_id)
+        if doc is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        used = doc.get("photo_count", 0)
+        if used + count > MAX_PHOTOS_PER_SESSION:
+            raise HTTPException(
+                status_code=413,
+                detail=f"At most {MAX_PHOTOS_PER_SESSION} photos per claim session",
+            )
+        transaction.set(_SESSION_COLLECTION, session_id, {"photo_count": used + count}, merge=True)
+        return used
+
+    return get_store().atomic(reserve)
 
 
 async def _send_turn(user_id: str, session_id: str, text: str, images: list) -> dict:
@@ -60,7 +89,7 @@ async def create_session(body: StartSessionRequest):
         "backend": runner_service.selected_backend(),
         "local_instance": runner_service.LOCAL_SESSION_INSTANCE,
     }
-    _save_session(session_id, state)
+    get_store().collection(_SESSION_COLLECTION).document(session_id).set(state)
 
     # Prompt the greeting without adding synthetic customer text to the history.
     opening = "Hi, I'd like to file a claim."
@@ -101,13 +130,12 @@ async def post_message(
         raise HTTPException(
             status_code=413, detail=f"At most {MAX_IMAGES_PER_MESSAGE} photos per message"
         )
-    if state["photo_count"] + len(images) > MAX_PHOTOS_PER_SESSION:
-        raise HTTPException(
-            status_code=413, detail=f"At most {MAX_PHOTOS_PER_SESSION} photos per claim session"
-        )
 
+    # Slots are claimed up front, so a rejected upload still uses its slot; that is the price of
+    # keeping the quota check and the counter update atomic.
+    first_index = _reserve_photo_slots(session_id, len(images)) if images else 0
     image_refs = []
-    for image in images:
+    for offset, image in enumerate(images):
         data = await image.read(MAX_IMAGE_BYTES + 1)
         if len(data) > MAX_IMAGE_BYTES:
             raise HTTPException(
@@ -115,10 +143,9 @@ async def post_message(
             )
         mime_type = image.content_type or "image/jpeg"
         try:
-            ref = save_customer_photo(session_id, state["photo_count"], data, mime_type)
+            ref = save_customer_photo(session_id, first_index + offset, data, mime_type)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        state["photo_count"] += 1
         image_refs.append((ref, mime_type))
 
     state["transcript"].append({"role": "customer", "text": text, "photo_count": len(image_refs)})

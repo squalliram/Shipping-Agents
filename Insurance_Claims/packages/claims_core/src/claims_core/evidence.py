@@ -13,7 +13,12 @@ _EXTENSIONS = {
 }
 # Only these types are ever stored or served. SVG and other active formats are excluded
 # because browsers execute scripts embedded in them when they are opened directly.
-_MEDIA_TYPES = {ext: mime for mime, ext in _EXTENSIONS.items()}
+# New uploads are always written with the canonical extension; the aliases only cover
+# references created by older code or imported from other systems.
+_MEDIA_TYPES = {ext: mime for mime, ext in _EXTENSIONS.items()} | {
+    ".jpeg": "image/jpeg",
+    ".jpe": "image/jpeg",
+}
 _HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
 
 

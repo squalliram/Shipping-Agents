@@ -5,6 +5,7 @@ shared proxy or several workers, enforce limits at the gateway instead.
 """
 
 import os
+import threading
 import time
 from collections import defaultdict, deque
 
@@ -18,6 +19,7 @@ class RateLimiter:
         self.env_var = env_var
         self.default = default_per_minute
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()  # sync dependencies run concurrently in the threadpool
 
     def limit(self) -> int:
         """Requests per minute per client; 0 or a negative value disables the limiter."""
@@ -27,23 +29,27 @@ class RateLimiter:
             return self.default
 
     def reset(self) -> None:
-        self._hits.clear()
+        with self._lock:
+            self._hits.clear()
 
     def __call__(self, request: Request) -> None:
         limit = self.limit()
         if limit <= 0:
             return
         now = time.monotonic()
-        hits = self._hits[request.client.host if request.client else "unknown"]
-        while hits and now - hits[0] > WINDOW_SECONDS:
-            hits.popleft()
-        if len(hits) >= limit:
+        with self._lock:  # expiry, capacity check and append must be one atomic step
+            hits = self._hits[request.client.host if request.client else "unknown"]
+            while hits and now - hits[0] > WINDOW_SECONDS:
+                hits.popleft()
+            allowed = len(hits) < limit
+            if allowed:
+                hits.append(now)
+        if not allowed:
             raise HTTPException(
                 status_code=429,
                 detail="Too many requests; please wait a minute and try again.",
                 headers={"Retry-After": str(WINDOW_SECONDS)},
             )
-        hits.append(now)
 
 
 session_limiter = RateLimiter("CLIENT_SESSIONS_PER_MINUTE", 10)
