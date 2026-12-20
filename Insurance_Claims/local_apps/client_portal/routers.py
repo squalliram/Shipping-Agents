@@ -1,6 +1,6 @@
 """Customer sessions, chat history, and image uploads."""
 
-from claims_core.evidence import save_customer_photo
+from claims_core.evidence import save_customer_photo, validate_image
 from claims_core.storage import get_store
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
@@ -131,21 +131,25 @@ async def post_message(
             status_code=413, detail=f"At most {MAX_IMAGES_PER_MESSAGE} photos per message"
         )
 
-    # Slots are claimed up front, so a rejected upload still uses its slot; that is the price of
-    # keeping the quota check and the counter update atomic.
-    first_index = _reserve_photo_slots(session_id, len(images)) if images else 0
-    image_refs = []
-    for offset, image in enumerate(images):
+    # Validate the whole batch before claiming quota, so a rejected file never costs a slot.
+    uploads = []
+    for image in images:
         data = await image.read(MAX_IMAGE_BYTES + 1)
         if len(data) > MAX_IMAGE_BYTES:
             raise HTTPException(
                 status_code=413, detail=f"{image.filename} exceeds the 10MB per-photo limit"
             )
-        mime_type = image.content_type or "image/jpeg"
         try:
-            ref = save_customer_photo(session_id, first_index + offset, data, mime_type)
+            mime_type = validate_image(data, image.content_type or "image/jpeg")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        uploads.append((data, mime_type))
+
+    # Only a storage failure after this point can leave an unused slot behind.
+    first_index = _reserve_photo_slots(session_id, len(uploads)) if uploads else 0
+    image_refs = []
+    for offset, (data, mime_type) in enumerate(uploads):
+        ref = save_customer_photo(session_id, first_index + offset, data, mime_type)
         image_refs.append((ref, mime_type))
 
     state["transcript"].append({"role": "customer", "text": text, "photo_count": len(image_refs)})

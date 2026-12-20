@@ -343,3 +343,25 @@ def test_rate_limiter_admits_exactly_the_limit_under_concurrency(monkeypatch):
     with ThreadPoolExecutor(max_workers=32) as pool:
         results = list(pool.map(attempt, range(200)))
     assert results.count(True) == 5
+
+
+def test_rejected_uploads_do_not_consume_photo_quota(local_store, monkeypatch):
+    turn = AsyncMock(return_value=runner_service._empty_result() | {"reply_text": "ok"})
+    client = _start_chat_session(monkeypatch, turn)
+    sessions = local_store.collection("client_sessions")
+    sessions.document("session-1").set({"photo_count": 19}, merge=True)
+    url = "/api/session/session-1/message"
+
+    bad = {"images": ("x.jpg", b"<html>not a jpeg</html>", "image/jpeg")}
+    assert client.post(url, files=bad).status_code == 400
+    # One good photo followed by a bad one: nothing in the batch is accepted or charged.
+    mixed = [
+        ("images", ("1.jpg", JPEG, "image/jpeg")),
+        ("images", ("2.svg", b"<svg/>", "image/svg+xml")),
+    ]
+    assert client.post(url, files=mixed).status_code == 400
+    assert sessions.document("session-1").get().to_dict()["photo_count"] == 19
+
+    good = {"images": ("1.jpg", JPEG, "image/jpeg")}
+    assert client.post(url, files=good).status_code == 200
+    assert sessions.document("session-1").get().to_dict()["photo_count"] == 20
